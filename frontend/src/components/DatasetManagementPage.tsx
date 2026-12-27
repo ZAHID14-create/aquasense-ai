@@ -24,6 +24,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { buildApiUrl } from '../config/apiBase';
 import { authAxios, useAuth } from '../context/AuthContext';
 import { buildDistrictOptions } from '../utils/mapHelpers';
 import { ColumnManagerModal, XlsxImportModal } from './spreadsheet/SpreadsheetModals';
@@ -826,17 +827,21 @@ export const DatasetManagementPage: React.FC<DatasetManagementPageProps> = ({ sy
 
   const exportCsvHref =
     activeTab === 'water_quality'
-      ? `/api/data-management/water-quality/export?format=csv${
-          selectedDistrict ? `&district=${encodeURIComponent(selectedDistrict)}` : ''
-        }${searchText.trim() ? `&search=${encodeURIComponent(searchText.trim())}` : ''}`
-      : `/api/data-management/purification/export?format=csv`;
+      ? buildApiUrl(
+          `/data-management/water-quality/export?format=csv${
+            selectedDistrict ? `&district=${encodeURIComponent(selectedDistrict)}` : ''
+          }${searchText.trim() ? `&search=${encodeURIComponent(searchText.trim())}` : ''}`
+        )
+      : buildApiUrl('/data-management/purification/export?format=csv');
 
   const exportXlsxHref =
     activeTab === 'water_quality'
-      ? `/api/data-management/water-quality/export?format=xlsx${
-          selectedDistrict ? `&district=${encodeURIComponent(selectedDistrict)}` : ''
-        }${searchText.trim() ? `&search=${encodeURIComponent(searchText.trim())}` : ''}`
-      : `/api/data-management/purification/export?format=xlsx`;
+      ? buildApiUrl(
+          `/data-management/water-quality/export?format=xlsx${
+            selectedDistrict ? `&district=${encodeURIComponent(selectedDistrict)}` : ''
+          }${searchText.trim() ? `&search=${encodeURIComponent(searchText.trim())}` : ''}`
+        )
+      : buildApiUrl('/data-management/purification/export?format=xlsx');
 
   const wqTotalDisplay = wqMeta.total_rows || filteredTotalByTab.water_quality;
   const wqColsDisplay = wqMeta.total_columns || columnsByTab.water_quality.length;

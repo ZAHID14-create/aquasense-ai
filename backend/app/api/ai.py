@@ -4,6 +4,7 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.deps import get_data_manager, get_sqlite_store, get_sync_coordinator
+from app.middleware.rate_limit import rate_limit
 from app.schemas.ai import (
     AIAlgorithmResponse,
     BayesianNetworkRequest,
@@ -91,7 +92,7 @@ def run_forward_chaining(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/bayesian-network", response_model=AIAlgorithmResponse)
+@router.post("/bayesian-network", response_model=AIAlgorithmResponse, dependencies=[Depends(rate_limit("ai_heavy", max_requests=10, window_seconds=60))])
 def run_bayesian_network(
     req: BayesianNetworkRequest,
     manager: CentralDataManager = Depends(get_data_manager),
@@ -159,7 +160,7 @@ def run_ga(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/random-forest", response_model=AIAlgorithmResponse)
+@router.post("/random-forest", response_model=AIAlgorithmResponse, dependencies=[Depends(rate_limit("ai_heavy", max_requests=10, window_seconds=60))])
 def run_random_forest(
     req: SupervisedMLRequest,
     manager: CentralDataManager = Depends(get_data_manager),
@@ -175,7 +176,7 @@ def run_random_forest(
     return AIAlgorithmResponse(**res)
 
 
-@router.post("/k-means", response_model=AIAlgorithmResponse)
+@router.post("/k-means", response_model=AIAlgorithmResponse, dependencies=[Depends(rate_limit("ai_heavy", max_requests=10, window_seconds=60))])
 def run_kmeans(
     req: KMeansRequest,
     manager: CentralDataManager = Depends(get_data_manager),
@@ -191,7 +192,7 @@ def run_kmeans(
     return AIAlgorithmResponse(**res)
 
 
-@router.post("/xgboost", response_model=AIAlgorithmResponse)
+@router.post("/xgboost", response_model=AIAlgorithmResponse, dependencies=[Depends(rate_limit("ai_heavy", max_requests=10, window_seconds=60))])
 def run_xgboost(
     req: SupervisedMLRequest,
     manager: CentralDataManager = Depends(get_data_manager),
@@ -207,7 +208,7 @@ def run_xgboost(
     return AIAlgorithmResponse(**res)
 
 
-@router.post("/isolation-forest", response_model=AIAlgorithmResponse)
+@router.post("/isolation-forest", response_model=AIAlgorithmResponse, dependencies=[Depends(rate_limit("ai_heavy", max_requests=10, window_seconds=60))])
 def run_isolation_forest(
     req: SourceOrObservationRequest,
     manager: CentralDataManager = Depends(get_data_manager),

@@ -18,6 +18,10 @@ class SQLiteStateStore:
         self._lock = threading.RLock()
         self._init_schema()
 
+    def close(self) -> None:
+        """No-op for SQLite (connections are short-lived per operation)."""
+        return None
+
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
@@ -268,6 +272,7 @@ class SQLiteStateStore:
                 "INSERT INTO refresh_tokens (token_hash, user_id, expires_at, revoked, created_at) VALUES (?, ?, ?, 0, ?)",
                 (token_hash, user_id, expires_at, now),
             )
+            conn.commit()
 
     def get_refresh_token(self, token_hash: str) -> Optional[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
@@ -277,10 +282,12 @@ class SQLiteStateStore:
     def revoke_refresh_token(self, token_hash: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?", (token_hash,))
+            conn.commit()
 
     def revoke_all_user_tokens(self, user_id: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?", (user_id,))
+            conn.commit()
 
     # --- Append-Only Audit Logs ---
 
@@ -327,6 +334,7 @@ class SQLiteStateStore:
                     result,
                 ),
             )
+            conn.commit()
         return aid
 
     def list_audit_logs(
@@ -409,6 +417,12 @@ class SQLiteStateStore:
             else:
                 rows = conn.execute("SELECT * FROM dataset_backups ORDER BY created_at DESC").fetchall()
             return [dict(r) for r in rows]
+
+    def delete_backup_record(self, version_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM dataset_backups WHERE version_id = ?", (version_id,))
+            conn.commit()
+            return cur.rowcount > 0
 
     def register_dynamic_column(
         self,

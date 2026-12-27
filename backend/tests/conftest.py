@@ -27,3 +27,13 @@ def isolate_test_storage(tmp_path_factory: pytest.TempPathFactory):
     get_settings.cache_clear()
     yield root
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def reset_global_rate_limiter():
+    """Reset in-memory rate limiter between tests without disabling production limits."""
+    from app.middleware.rate_limit import rate_limiter
+
+    rate_limiter.reset()
+    yield
+    rate_limiter.reset()

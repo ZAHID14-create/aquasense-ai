@@ -11,14 +11,14 @@ numpy>=1.26.0,<3.0.0
 openpyxl>=3.1.2,<4.0.0
 scipy>=1.13.0,<2.0.0
 
-# Machine Learning, Explainability & Probabilistic Reasoning
+# Machine Learning & Probabilistic Reasoning (SHAP is optional — see requirements-ml-optional.txt)
 scikit-learn>=1.5.0,<2.0.0
 xgboost>=2.1.0,<3.0.0
-shap>=0.46.0,<1.0.0
 pgmpy>=0.1.25,<1.0.0
 
-# Testing
-pytest>=8.2.0,<9.0.0
+# Database & Storage Drivers (PostgreSQL / Supabase)
+psycopg[binary]>=3.2.0,<4.0.0
+psycopg-pool>=3.2.0,<4.0.0
 httpx>=0.27.0,<1.0.0
 
 # PDF Report Generation

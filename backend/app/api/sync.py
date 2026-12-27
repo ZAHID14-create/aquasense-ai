@@ -1,15 +1,39 @@
 """Synchronization status, history, dependency registry, job retry, and version API routes (Phase 9)."""
 
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from app.api.deps import get_data_manager, get_sqlite_store, get_sync_coordinator, require_roles
+from app.api.deps import get_current_user, get_data_manager, get_sqlite_store, get_sync_coordinator, require_roles
+from app.config.settings import get_settings
 from app.repositories.sqlite_store import SQLiteStateStore
 from app.services.data_manager import CentralDataManager
 from app.services.sync.coordinator import SynchronizationCoordinator
 from app.services.sync.dependency_registry import DEPENDENCY_REGISTRY
 
 router = APIRouter(prefix="/sync", tags=["Synchronization"])
+
+
+def require_staff_in_production(
+    request: Request,
+    store: SQLiteStateStore = Depends(get_sqlite_store),
+) -> Optional[Dict[str, Any]]:
+    """Restrict internal sync telemetry to editors/admins in production while preserving local dev/tests."""
+    if not get_settings().is_production:
+        return None
+    from app.api.deps import get_auth_service
+
+    auth_svc = get_auth_service(request, store)
+    user = get_current_user(
+        request=request,
+        authorization=request.headers.get("Authorization"),
+        aquasense_access=request.cookies.get("aquasense_access"),
+        aquasense_csrf=request.cookies.get("aquasense_csrf"),
+        x_csrf_token=request.headers.get("X-CSRF-Token"),
+        auth_svc=auth_svc,
+    )
+    if str(user.get("role") or "").strip().lower() not in {"authorized_editor", "administrator"}:
+        raise HTTPException(status_code=403, detail="Forbidden: requires authorized_editor or administrator role.")
+    return user
 
 
 @router.get("/status")
@@ -20,7 +44,7 @@ def get_sync_status(
     return coordinator.get_status()
 
 
-@router.get("/history")
+@router.get("/history", dependencies=[Depends(require_staff_in_production)])
 def get_sync_history(
     limit: int = Query(default=50, ge=1, le=200),
     dataset_type: Optional[str] = Query(default=None),
@@ -36,7 +60,7 @@ def get_sync_dependencies() -> Dict[str, Any]:
     return DEPENDENCY_REGISTRY
 
 
-@router.get("/jobs")
+@router.get("/jobs", dependencies=[Depends(require_staff_in_production)])
 def list_sync_jobs(
     limit: int = Query(default=100, ge=1, le=500),
     status: Optional[str] = Query(default=None),
@@ -45,7 +69,7 @@ def list_sync_jobs(
     return store.list_sync_jobs(limit=limit, status=status)
 
 
-@router.get("/jobs/{job_id}")
+@router.get("/jobs/{job_id}", dependencies=[Depends(require_staff_in_production)])
 def get_sync_job(
     job_id: str,
     store: SQLiteStateStore = Depends(get_sqlite_store),
@@ -69,7 +93,7 @@ def get_dataset_versions(
     }
 
 
-@router.get("/component-versions")
+@router.get("/component-versions", dependencies=[Depends(require_staff_in_production)])
 def get_component_versions(
     coordinator: SynchronizationCoordinator = Depends(get_sync_coordinator),
     store: SQLiteStateStore = Depends(get_sqlite_store),

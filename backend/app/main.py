@@ -8,7 +8,8 @@ from app.api import admin, ai, alternatives, analytics, assessment, auth, chat, 
 from app.config.settings import get_settings
 from app.middleware.error_handler import register_exception_handlers
 from app.middleware.security_headers import SecurityHeadersMiddleware
-from app.repositories.sqlite_store import SQLiteStateStore
+from app.repositories.state_store import create_state_store
+from app.services.auth.auth_service import AuthService
 from app.services.chatbot.rag_service import RAGKnowledgeService
 from app.services.data_manager import CentralDataManager
 from app.services.sync.coordinator import SynchronizationCoordinator
@@ -18,12 +19,16 @@ from app.utils.logging_config import configure_logging, get_logger
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    settings.validate_production_security()
     configure_logging(settings.log_level)
     logger = get_logger("main")
     logger.info("Initializing AquaSense AI backend")
 
-    store = SQLiteStateStore(settings.sqlite_path)
+    store = create_state_store(settings)
     app.state.sqlite_store = store
+    auth_svc = AuthService(settings, store)
+    auth_svc.bootstrap_initial_admin_from_env()
+    app.state.auth_service = auth_svc
     manager = CentralDataManager(settings=settings, store=store)
     manager.initialize()
     app.state.data_manager = manager
@@ -39,15 +44,23 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("Shutting down AquaSense AI backend")
+    close_storage = getattr(manager.file_storage, "close", None)
+    if callable(close_storage):
+        close_storage()
+    store.close()
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    docs_enabled = settings.api_docs_enabled
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
         description="AquaSense AI Backend — Centralized Data Management & Validation API (Phase 2)",
         lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
     app.add_middleware(
@@ -55,7 +68,7 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["*"],
+        allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "Accept"],
     )
     app.add_middleware(SecurityHeadersMiddleware)
     register_exception_handlers(app)

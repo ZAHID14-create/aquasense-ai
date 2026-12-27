@@ -1,0 +1,4 @@
+# Optional heavy explainability dependency (not required for Render 512 MB free tier)
+# Install locally or on higher-memory instances to enable SHAP TreeExplainer outputs:
+#   pip install -r requirements-ml-optional.txt
+shap>=0.46.0,<1.0.0

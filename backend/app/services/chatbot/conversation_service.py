@@ -9,6 +9,9 @@ from typing import Any, Dict, List, Optional
 class ConversationService:
     """Manages isolated chat conversations and message histories."""
 
+    MAX_CONVERSATIONS = 200
+    MAX_MESSAGES_PER_CONVERSATION = 100
+
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._conversations: Dict[str, Dict[str, Any]] = {}
@@ -31,6 +34,9 @@ class ConversationService:
             "messages": [],
         }
         with self._lock:
+            while len(self._conversations) >= self.MAX_CONVERSATIONS:
+                oldest_id = next(iter(self._conversations))
+                self._conversations.pop(oldest_id, None)
             self._conversations[cid] = conv
         return conv
 
@@ -47,6 +53,8 @@ class ConversationService:
             now = datetime.now(timezone.utc).isoformat()
             conv["messages"].append({"role": "user", "content": user_message, "timestamp": now})
             conv["messages"].append({"role": "assistant", **assistant_payload, "timestamp": now})
+            if len(conv["messages"]) > self.MAX_MESSAGES_PER_CONVERSATION:
+                conv["messages"] = conv["messages"][-self.MAX_MESSAGES_PER_CONVERSATION :]
             if assistant_payload.get("resolved_source_id"):
                 conv["last_resolved_source_id"] = assistant_payload["resolved_source_id"]
             conv["updated_at"] = now

@@ -43,7 +43,8 @@ class AuthService:
         u = self.settings.bootstrap_admin_username.strip()
         p = self.settings.bootstrap_admin_password.strip()
         e = self.settings.bootstrap_admin_email.strip() or "admin@localhost"
-        if not u or not p or len(p) < 8:
+        min_len = 12 if self.settings.is_production else 8
+        if not u or not p or len(p) < min_len:
             return False
         if self.store.get_user_by_username(u) is not None:
             return False
@@ -72,8 +73,9 @@ class AuthService:
         expected = self.settings.bootstrap_setup_secret.strip()
         if not expected or not secrets.compare_digest(setup_secret, expected):
             raise PermissionError("Invalid bootstrap setup secret.")
-        if len(password) < 8:
-            raise ValueError("Password must be at least 8 characters.")
+        min_len = 12 if self.settings.is_production else 8
+        if len(password) < min_len:
+            raise ValueError(f"Password must be at least {min_len} characters.")
         admin = self.store.create_user(
             username=username,
             email=email,
@@ -199,8 +201,9 @@ class AuthService:
         return user
 
     def change_password(self, user_id: str, current_password: str, new_password: str) -> None:
-        if len(new_password) < 8:
-            raise ValueError("New password must be at least 8 characters.")
+        min_len = 12 if self.settings.is_production else 8
+        if len(new_password) < min_len:
+            raise ValueError(f"New password must be at least {min_len} characters.")
         user = self.store.get_user_by_id(user_id, include_hash=True)
         if not user or not self.verify_password(user["password_hash"], current_password):
             raise PermissionError("Current password is incorrect.")

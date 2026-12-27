@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { API_BASE_URL, buildApiUrl } from '../config/apiBase';
 import type {
   AIAlgorithmResponse,
   AlternativeSourcesResponse,
@@ -14,7 +15,7 @@ import type {
 } from '../types/map';
 
 const apiClient = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE_URL,
   timeout: 30000,
 });
 
@@ -386,7 +387,7 @@ export function subscribeToDataEvents(
     onStatusChange?.(false);
     return () => {};
   }
-  const source = new EventSource('/api/data/events');
+  const source = new EventSource(buildApiUrl('/data/events'));
   let hadDisconnect = false;
 
   source.addEventListener('connected', () => {

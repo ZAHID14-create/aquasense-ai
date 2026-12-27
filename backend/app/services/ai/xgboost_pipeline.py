@@ -72,7 +72,9 @@ class XGBoostService:
 
         shap_importance: Dict[str, float] = {}
         shap_status = "skipped"
-        if compute_shap:
+        if compute_shap and not getattr(self.data_manager.settings, "enable_shap", True):
+            shap_status = "disabled_in_environment"
+        elif compute_shap:
             try:
                 import shap
 

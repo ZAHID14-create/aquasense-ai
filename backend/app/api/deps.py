@@ -1,10 +1,11 @@
 """Dependency injection helpers for data manager, auth, and backend-enforced RBAC."""
 
+import secrets
 from typing import Any, Callable, Dict, Optional
 from fastapi import Cookie, Depends, Header, HTTPException, Request
 
 from app.config.settings import get_settings
-from app.repositories.sqlite_store import SQLiteStateStore
+from app.repositories.state_store import StateStore, create_state_store
 from app.services.auth.auth_service import AuthService
 from app.services.chatbot.rag_service import RAGKnowledgeService
 from app.services.data_manager import CentralDataManager
@@ -19,19 +20,22 @@ def get_data_manager(request: Request) -> CentralDataManager:
     return manager
 
 
-def get_sqlite_store(request: Request) -> SQLiteStateStore:
-    store: Optional[SQLiteStateStore] = getattr(request.app.state, "sqlite_store", None)
+def get_sqlite_store(request: Request) -> StateStore:
+    store: Optional[StateStore] = getattr(request.app.state, "sqlite_store", None)
     if store is None:
         settings = get_settings()
-        store = SQLiteStateStore(settings.sqlite_path)
+        store = create_state_store(settings)
         request.app.state.sqlite_store = store
     return store
+
+
+get_state_store = get_sqlite_store
 
 
 def get_sync_coordinator(
     request: Request,
     manager: CentralDataManager = Depends(get_data_manager),
-    store: SQLiteStateStore = Depends(get_sqlite_store),
+    store: StateStore = Depends(get_sqlite_store),
 ) -> SynchronizationCoordinator:
     coord: Optional[SynchronizationCoordinator] = getattr(request.app.state, "sync_coordinator", None)
     if coord is None:
@@ -43,7 +47,7 @@ def get_sync_coordinator(
     return coord
 
 
-def get_auth_service(request: Request, store: SQLiteStateStore = Depends(get_sqlite_store)) -> AuthService:
+def get_auth_service(request: Request, store: StateStore = Depends(get_sqlite_store)) -> AuthService:
     auth_svc: Optional[AuthService] = getattr(request.app.state, "auth_service", None)
     if auth_svc is None:
         auth_svc = AuthService(get_settings(), store)
@@ -77,7 +81,7 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Authentication required.")
 
     if used_cookie and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-        if not aquasense_csrf or not x_csrf_token or aquasense_csrf != x_csrf_token:
+        if not aquasense_csrf or not x_csrf_token or not secrets.compare_digest(aquasense_csrf, x_csrf_token):
             raise HTTPException(status_code=403, detail="CSRF token validation failed.")
 
     try:

@@ -4,13 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
 from app.api.deps import get_data_manager
+from app.middleware.rate_limit import rate_limit
 from app.services.data_manager import CentralDataManager
 from app.services.reports.pdf_service import WaterQualityPDFReportService
 
 router = APIRouter(prefix="/reports", tags=["PDF Reports"])
 
 
-@router.get("/source/{source_id}/pdf")
+@router.get("/source/{source_id}/pdf", dependencies=[Depends(rate_limit("pdf_report", max_requests=20, window_seconds=60))])
 def download_source_pdf_report(
     source_id: str,
     manager: CentralDataManager = Depends(get_data_manager),
@@ -28,7 +29,7 @@ def download_source_pdf_report(
     )
 
 
-@router.get("/source/{source_id}/purification-pdf")
+@router.get("/source/{source_id}/purification-pdf", dependencies=[Depends(rate_limit("pdf_report", max_requests=20, window_seconds=60))])
 def download_purification_pdf_report(
     source_id: str,
     manager: CentralDataManager = Depends(get_data_manager),

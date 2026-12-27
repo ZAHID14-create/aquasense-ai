@@ -4,7 +4,9 @@ import hashlib
 import io
 import os
 import threading
+import time
 import uuid
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -19,6 +21,7 @@ from app.services.ai.case_based_reasoning import CaseBasedReasoningService
 from app.services.ai.ml_common import CORE_PHYSICOCHEMICAL_FEATURES
 from app.services.assessment.standards_registry import VERIFIED_CRITERIA_RULES
 from app.services.data_manager import CentralDataManager
+from app.utils.logging_config import get_logger
 from app.utils.source_identity import build_composite_source_id
 from app.utils.validators import (
     METADATA_COLUMNS,
@@ -40,8 +43,36 @@ class ConcurrencyConflictError(Exception):
     """Raised when expected_version does not match active dataset version."""
 
 
+logger = get_logger("data_editing")
+
+
 _PREVIEW_LOCK = threading.RLock()
 _IMPORT_PREVIEWS: Dict[str, Dict[str, Any]] = {}
+_PREVIEW_TTL_SECONDS = 900.0
+_PREVIEW_MAX_ENTRIES = 5
+_MAX_XLSX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+
+
+def _prune_import_previews_unlocked() -> None:
+    now = time.monotonic()
+    expired = [k for k, v in _IMPORT_PREVIEWS.items() if now - float(v.get("_created_at", 0.0)) > _PREVIEW_TTL_SECONDS]
+    for k in expired:
+        _IMPORT_PREVIEWS.pop(k, None)
+    while len(_IMPORT_PREVIEWS) >= _PREVIEW_MAX_ENTRIES:
+        oldest = next(iter(_IMPORT_PREVIEWS))
+        _IMPORT_PREVIEWS.pop(oldest, None)
+
+
+def _validate_xlsx_zip_safety(file_bytes: bytes) -> None:
+    if not file_bytes.startswith(b"PK\x03\x04"):
+        raise ValueError("Invalid XLSX archive signature.")
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            total_uncompressed = sum(info.file_size for info in zf.infolist())
+            if total_uncompressed > _MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise ValueError("XLSX archive expands beyond safe memory limits.")
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Corrupted XLSX archive: {exc}") from exc
 
 
 def _protect_core_wq_columns() -> set[str]:
@@ -62,6 +93,61 @@ class DataEditingService:
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         self.working_dir = data_manager.settings.working_dir_path
         self.working_dir.mkdir(parents=True, exist_ok=True)
+        self.file_storage = getattr(data_manager, "file_storage", None)
+        if self.file_storage is None:
+            from app.repositories.file_storage import create_file_storage
+
+            self.file_storage = create_file_storage(data_manager.settings)
+
+    @staticmethod
+    def _df_to_csv_bytes(df: pd.DataFrame) -> bytes:
+        return df.to_csv(index=False).encode("utf-8-sig")
+
+    @staticmethod
+    def _bytes_sha256(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()
+
+    def _prune_old_backups(self, dataset_key: str) -> None:
+        max_keep = max(0, int(getattr(self.data_manager.settings, "backup_retention_max", 20)))
+        if max_keep == 0:
+            return
+        backups = self.store.list_backups(dataset_key=dataset_key)
+        for old in backups[max_keep:]:
+            try:
+                # Only remove DB metadata after Storage delete succeeds or confirms object missing (404 -> False).
+                self.file_storage.delete_backup_file(dataset_key, old["file_name"])
+            except Exception as exc:
+                logger.warning(
+                    "Backup pruning deferred for '%s' (%s): storage deletion failed: %s",
+                    old["version_id"],
+                    old["file_name"],
+                    exc,
+                )
+                continue
+            if hasattr(self.store, "delete_backup_record"):
+                self.store.delete_backup_record(old["version_id"])
+
+    def _read_existing_working_bytes(self, file_name: str) -> Optional[bytes]:
+        try:
+            existing_path = self.file_storage.ensure_working_file(file_name)
+            if existing_path is not None and existing_path.exists():
+                return existing_path.read_bytes()
+        except Exception as exc:
+            logger.warning("Could not snapshot existing working file '%s' before overwrite: %s", file_name, exc)
+        return None
+
+    def _compensate_working_file(self, file_name: str, previous_bytes: Optional[bytes]) -> None:
+        try:
+            if previous_bytes is not None:
+                self.file_storage.save_working_bytes(file_name, previous_bytes)
+            elif hasattr(self.file_storage, "delete_working_file"):
+                self.file_storage.delete_working_file(file_name)
+        except Exception as comp_exc:
+            logger.error(
+                "Compensating rollback failed for working file '%s': %s",
+                file_name,
+                comp_exc,
+            )
 
     @staticmethod
     def _file_sha256(path: Path) -> str:
@@ -97,37 +183,55 @@ class DataEditingService:
             raw_cols = [c for c in snap.dataframe.columns if not c.startswith("_")]
             raw_df = snap.dataframe[raw_cols]
             fname = f"wq_v{snap.version}_{ts}_{uid}.csv"
-            dest = self.backup_dir / fname
-            self._atomic_write_csv(raw_df, dest)
+            csv_bytes = self._df_to_csv_bytes(raw_df)
+            self.file_storage.save_backup_bytes("water_quality", fname, csv_bytes)
             ver_id = f"WQ-v{snap.version}-{ts}-{uid}"
-            return self.store.record_backup(
-                version_id=ver_id,
-                dataset_key="water_quality",
-                version_number=snap.version,
-                file_name=fname,
-                checksum_sha256=self._file_sha256(dest),
-                row_count=int(len(raw_df)),
-                column_count=int(len(raw_cols)),
-                created_by=created_by,
-                notes=notes,
-            )
+            try:
+                rec = self.store.record_backup(
+                    version_id=ver_id,
+                    dataset_key="water_quality",
+                    version_number=snap.version,
+                    file_name=fname,
+                    checksum_sha256=self._bytes_sha256(csv_bytes),
+                    row_count=int(len(raw_df)),
+                    column_count=int(len(raw_cols)),
+                    created_by=created_by,
+                    notes=notes,
+                )
+            except Exception:
+                try:
+                    self.file_storage.delete_backup_file("water_quality", fname)
+                except Exception as comp_exc:
+                    logger.error("Failed cleaning up orphaned backup '%s': %s", fname, comp_exc)
+                raise
+            self._prune_old_backups("water_quality")
+            return rec
         elif dataset_key == "purification_knowledge":
             snap = self.data_manager._require_pur()
             fname = f"pur_v{snap.version}_{ts}_{uid}.csv"
-            dest = self.backup_dir / fname
-            self._atomic_write_csv(snap.dataframe, dest)
+            csv_bytes = self._df_to_csv_bytes(snap.dataframe)
+            self.file_storage.save_backup_bytes("purification_knowledge", fname, csv_bytes)
             ver_id = f"PUR-v{snap.version}-{ts}-{uid}"
-            return self.store.record_backup(
-                version_id=ver_id,
-                dataset_key="purification_knowledge",
-                version_number=snap.version,
-                file_name=fname,
-                checksum_sha256=self._file_sha256(dest),
-                row_count=int(len(snap.dataframe)),
-                column_count=int(len(snap.dataframe.columns)),
-                created_by=created_by,
-                notes=notes,
-            )
+            try:
+                rec = self.store.record_backup(
+                    version_id=ver_id,
+                    dataset_key="purification_knowledge",
+                    version_number=snap.version,
+                    file_name=fname,
+                    checksum_sha256=self._bytes_sha256(csv_bytes),
+                    row_count=int(len(snap.dataframe)),
+                    column_count=int(len(snap.dataframe.columns)),
+                    created_by=created_by,
+                    notes=notes,
+                )
+            except Exception:
+                try:
+                    self.file_storage.delete_backup_file("purification_knowledge", fname)
+                except Exception as comp_exc:
+                    logger.error("Failed cleaning up orphaned backup '%s': %s", fname, comp_exc)
+                raise
+            self._prune_old_backups("purification_knowledge")
+            return rec
         raise ValueError(f"Unknown dataset_key '{dataset_key}'.")
 
     def _publish_wq_dataframe(
@@ -188,11 +292,67 @@ class DataEditingService:
         self.create_backup_snapshot("water_quality", created_by=user["username"], notes=f"Pre-{operation} backup")
 
         raw_only_df = df[[c for c in df.columns if not str(c).startswith("_")]]
-        working_csv = self.working_dir / "water_quality_working.csv"
-        self._atomic_write_csv(raw_only_df, working_csv)
-        checksum = self._file_sha256(working_csv)
+        wq_bytes = self._df_to_csv_bytes(raw_only_df)
+        working_name = "water_quality_working.csv"
+        prev_working_bytes = self._read_existing_working_bytes(working_name)
+        prev_state = self.store.get_dataset_state("water_quality")
+        self.file_storage.save_working_bytes(working_name, wq_bytes)
+        checksum = self._bytes_sha256(wq_bytes)
         next_ver = old_ver + 1
         now = datetime.now(timezone.utc)
+        source_checksum = (
+            str(prev_state["source_checksum_sha256"])
+            if prev_state and prev_state.get("source_checksum_sha256")
+            else (
+                self._file_sha256(self.data_manager.settings.water_quality_path)
+                if self.data_manager.settings.water_quality_path.exists()
+                else checksum
+            )
+        )
+
+        # Persist DB state & audit log BEFORE mutating in-memory snapshots; compensate Storage on failure.
+        try:
+            self.store.upsert_dataset_state(
+                dataset_key="water_quality",
+                version=next_ver,
+                checksum_sha256=checksum,
+                source_checksum_sha256=source_checksum,
+                working_file_name=working_name,
+                row_count=report["row_count"],
+                column_count=report["column_count"],
+                notes=f"{operation} by {user['username']}",
+            )
+            self.store.append_audit_log(
+                user_id=user["id"],
+                username=user["username"],
+                user_role=user["role"],
+                operation=operation,
+                dataset="water_quality",
+                record_id=record_id,
+                changed_fields=changed_fields,
+                previous_values=prev_vals,
+                new_values=new_vals,
+                version_before=old_ver,
+                version_after=next_ver,
+                result="success",
+            )
+        except Exception:
+            self._compensate_working_file(working_name, prev_working_bytes)
+            if prev_state is not None:
+                try:
+                    self.store.upsert_dataset_state(
+                        dataset_key="water_quality",
+                        version=int(prev_state["version"]),
+                        checksum_sha256=str(prev_state["checksum_sha256"]),
+                        source_checksum_sha256=str(prev_state["source_checksum_sha256"]),
+                        working_file_name=prev_state.get("working_file_name"),
+                        row_count=int(prev_state["row_count"]),
+                        column_count=int(prev_state["column_count"]),
+                        notes=str(prev_state.get("notes") or ""),
+                    )
+                except Exception as db_comp_exc:
+                    logger.error("Failed restoring previous dataset_state for water_quality: %s", db_comp_exc)
+            raise
 
         for rec in self.data_manager._version_history:
             if rec.dataset_key == "water_quality" and rec.status == "active":
@@ -223,35 +383,6 @@ class DataEditingService:
         )
         self.data_manager._last_sync_at = now
         self.data_manager.invalidate_caches()
-
-        self.store.upsert_dataset_state(
-            dataset_key="water_quality",
-            version=next_ver,
-            checksum_sha256=checksum,
-            source_checksum_sha256=(
-                self._file_sha256(self.data_manager.settings.water_quality_path)
-                if self.data_manager.settings.water_quality_path.exists()
-                else checksum
-            ),
-            working_file_name="water_quality_working.csv",
-            row_count=report["row_count"],
-            column_count=report["column_count"],
-            notes=f"{operation} by {user['username']}",
-        )
-        self.store.append_audit_log(
-            user_id=user["id"],
-            username=user["username"],
-            user_role=user["role"],
-            operation=operation,
-            dataset="water_quality",
-            record_id=record_id,
-            changed_fields=changed_fields,
-            previous_values=prev_vals,
-            new_values=new_vals,
-            version_before=old_ver,
-            version_after=next_ver,
-            result="success",
-        )
         return next_ver
 
     def _publish_pur_dataframe(
@@ -272,11 +403,67 @@ class DataEditingService:
             raise ValueError("Validation failed for purification dataset; changes rolled back.")
 
         self.create_backup_snapshot("purification_knowledge", created_by=user["username"], notes=f"Pre-{operation} backup")
-        working_csv = self.working_dir / "purification_working.csv"
-        self._atomic_write_csv(clean_df, working_csv)
-        checksum = self._file_sha256(working_csv)
+        pur_bytes = self._df_to_csv_bytes(clean_df)
+        working_name = "purification_working.csv"
+        prev_working_bytes = self._read_existing_working_bytes(working_name)
+        prev_state = self.store.get_dataset_state("purification_knowledge")
+        self.file_storage.save_working_bytes(working_name, pur_bytes)
+        checksum = self._bytes_sha256(pur_bytes)
         next_ver = old_ver + 1
         now = datetime.now(timezone.utc)
+        source_checksum = (
+            str(prev_state["source_checksum_sha256"])
+            if prev_state and prev_state.get("source_checksum_sha256")
+            else (
+                self._file_sha256(self.data_manager.settings.purification_path)
+                if self.data_manager.settings.purification_path.exists()
+                else checksum
+            )
+        )
+
+        # Persist DB state & audit log BEFORE mutating in-memory snapshots; compensate Storage on failure.
+        try:
+            self.store.upsert_dataset_state(
+                dataset_key="purification_knowledge",
+                version=next_ver,
+                checksum_sha256=checksum,
+                source_checksum_sha256=source_checksum,
+                working_file_name=working_name,
+                row_count=report["row_count"],
+                column_count=report["column_count"],
+                notes=f"{operation} by {user['username']}",
+            )
+            self.store.append_audit_log(
+                user_id=user["id"],
+                username=user["username"],
+                user_role=user["role"],
+                operation=operation,
+                dataset="purification_knowledge",
+                record_id=record_id,
+                changed_fields=changed_fields,
+                previous_values=prev_vals,
+                new_values=new_vals,
+                version_before=old_ver,
+                version_after=next_ver,
+                result="success",
+            )
+        except Exception:
+            self._compensate_working_file(working_name, prev_working_bytes)
+            if prev_state is not None:
+                try:
+                    self.store.upsert_dataset_state(
+                        dataset_key="purification_knowledge",
+                        version=int(prev_state["version"]),
+                        checksum_sha256=str(prev_state["checksum_sha256"]),
+                        source_checksum_sha256=str(prev_state["source_checksum_sha256"]),
+                        working_file_name=prev_state.get("working_file_name"),
+                        row_count=int(prev_state["row_count"]),
+                        column_count=int(prev_state["column_count"]),
+                        notes=str(prev_state.get("notes") or ""),
+                    )
+                except Exception as db_comp_exc:
+                    logger.error("Failed restoring previous dataset_state for purification_knowledge: %s", db_comp_exc)
+            raise
 
         for rec in self.data_manager._version_history:
             if rec.dataset_key == "purification_knowledge" and rec.status == "active":
@@ -303,35 +490,6 @@ class DataEditingService:
         )
         self.data_manager._last_sync_at = now
         self.data_manager.invalidate_caches()
-
-        self.store.upsert_dataset_state(
-            dataset_key="purification_knowledge",
-            version=next_ver,
-            checksum_sha256=checksum,
-            source_checksum_sha256=(
-                self._file_sha256(self.data_manager.settings.purification_path)
-                if self.data_manager.settings.purification_path.exists()
-                else checksum
-            ),
-            working_file_name="purification_working.csv",
-            row_count=report["row_count"],
-            column_count=report["column_count"],
-            notes=f"{operation} by {user['username']}",
-        )
-        self.store.append_audit_log(
-            user_id=user["id"],
-            username=user["username"],
-            user_role=user["role"],
-            operation=operation,
-            dataset="purification_knowledge",
-            record_id=record_id,
-            changed_fields=changed_fields,
-            previous_values=prev_vals,
-            new_values=new_vals,
-            version_before=old_ver,
-            version_after=next_ver,
-            result="success",
-        )
         return next_ver
 
     # --- Water Quality Single-Row Operations ---
@@ -1019,6 +1177,7 @@ class DataEditingService:
 
     def preview_xlsx_import(self, dataset_key: str, file_bytes: bytes, user: Dict[str, Any]) -> Dict[str, Any]:
         """Parse an uploaded XLSX workbook, validate all rows/columns, and compute diff without mutating active state."""
+        _validate_xlsx_zip_safety(file_bytes)
         try:
             imp_df = pd.read_excel(io.BytesIO(file_bytes), engine="openpyxl")
         except Exception as exc:
@@ -1163,7 +1322,9 @@ class DataEditingService:
         checksum_preview = hashlib.sha256(file_bytes).hexdigest()
         can_commit = len(validation_errors) == 0
         with _PREVIEW_LOCK:
+            _prune_import_previews_unlocked()
             _IMPORT_PREVIEWS[preview_token] = {
+                "_created_at": time.monotonic(),
                 "dataset_key": dataset_key,
                 "user_id": user["id"],
                 "expected_version": snap.version,
@@ -1293,9 +1454,19 @@ class DataEditingService:
             b = self.store.get_backup(version_id)
             if b is None:
                 raise KeyError(f"Backup version '{version_id}' not found.")
-            b_path = self.backup_dir / b["file_name"]
+            b_path = self.file_storage.ensure_backup_file(b["dataset_key"], b["file_name"]) or (
+                self.backup_dir / b["file_name"]
+            )
             if not b_path.exists():
                 raise FileNotFoundError(f"Backup file '{b['file_name']}' is missing.")
+
+            expected_checksum = str(b.get("checksum_sha256") or "").strip().lower()
+            actual_checksum = self._file_sha256(b_path).lower()
+            if expected_checksum and actual_checksum != expected_checksum:
+                raise ValueError(
+                    f"Backup checksum verification failed for '{version_id}' "
+                    f"(expected {expected_checksum[:12]}…, got {actual_checksum[:12]}…)."
+                )
 
             df = pd.read_csv(b_path, encoding="utf-8-sig", keep_default_na=True)
             if b["dataset_key"] == "water_quality":

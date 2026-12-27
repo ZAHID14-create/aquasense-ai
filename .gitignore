@@ -48,11 +48,5 @@ start_aquasense_backup.txt
 # Unnecessary backend lockfile
 backend/package-lock.json
 
-# TypeScript build artifacts
-*.tsbuildinfo
-
-# Local backup files
-start_aquasense_backup.txt
-
-# Unnecessary backend lockfile
-backend/package-lock.json
+# Local tooling / agent hooks
+.github/modernize/

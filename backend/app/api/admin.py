@@ -66,6 +66,10 @@ async def restore_version(
         res = svc.restore_backup_version(version_id, user=admin)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     sync_res = await coordinator.on_dataset_committed(
         dataset_type=res["dataset_key"],

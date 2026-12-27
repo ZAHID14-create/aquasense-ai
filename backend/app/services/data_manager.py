@@ -10,6 +10,7 @@ import pandas as pd
 from app.config.settings import Settings
 from app.models.domain import DatasetVersionRecord, PurificationSnapshot, WaterQualitySnapshot
 from app.repositories.backup_repo import BackupRepository
+from app.repositories.file_storage import FileStorageBackend, create_file_storage
 from app.repositories.purification_repo import PurificationRepository
 from app.repositories.water_quality_repo import WaterQualityRepository, compute_file_sha256
 from app.services.event_bus import DataEventBus
@@ -74,10 +75,12 @@ class CentralDataManager:
         settings: Settings,
         event_bus: Optional[DataEventBus] = None,
         store: Optional[Any] = None,
+        file_storage: Optional[FileStorageBackend] = None,
     ) -> None:
         self.settings = settings
         self.event_bus = event_bus or DataEventBus()
         self.store = store
+        self.file_storage = file_storage or create_file_storage(settings)
         self._lock = threading.RLock()
 
         self._wq_repo = WaterQualityRepository()
@@ -143,34 +146,55 @@ class CentralDataManager:
             param_cols: List[str] = []
             checksum = source_checksum
 
+            persisted_source_checksum = str(persisted.get("source_checksum_sha256") or "") if persisted else ""
+            effective_source_checksum = source_checksum
             if (
                 self._wq_snapshot is None
                 and persisted is not None
-                and persisted.get("source_checksum_sha256") == source_checksum
                 and persisted.get("working_file_name")
             ):
-                working_path = self.settings.working_dir_path / str(persisted["working_file_name"])
-                if working_path.exists():
-                    try:
-                        extra_meta: List[str] = []
-                        if self.store is not None:
-                            for dyn in self.store.list_dynamic_columns("water_quality"):
-                                if dyn.get("parameter_category") == "metadata" or dyn.get("data_type") in {"string", "date"}:
-                                    extra_meta.append(str(dyn["column_name"]))
-                        df, sheets, meta_cols, param_cols, checksum = self._wq_repo.load_working_csv_dataset(
-                            csv_path=working_path,
-                            xlsx_path=self.settings.water_quality_path,
-                            primary_sheet_name=self.settings.water_quality_sheet_name,
-                            lat_min=self.settings.karnataka_lat_min,
-                            lat_max=self.settings.karnataka_lat_max,
-                            lon_min=self.settings.karnataka_lon_min,
-                            lon_max=self.settings.karnataka_lon_max,
-                            extra_metadata_cols=extra_meta,
+                baseline_mismatch = bool(persisted_source_checksum and persisted_source_checksum != source_checksum)
+                if baseline_mismatch and self.settings.allow_baseline_reset:
+                    logger.warning(
+                        "ALLOW_BASELINE_RESET=true: replacing persisted water-quality working copy '%s' with updated baseline dataset.",
+                        persisted["working_file_name"],
+                    )
+                else:
+                    if baseline_mismatch:
+                        logger.warning(
+                            "Baseline water-quality checksum mismatch detected (persisted=%s…, current=%s…). "
+                            "Preserving existing working copy '%s'. Set ALLOW_BASELINE_RESET=true explicitly to discard it.",
+                            persisted_source_checksum[:12],
+                            source_checksum[:12],
+                            persisted["working_file_name"],
                         )
-                        working_file_used = str(persisted["working_file_name"])
-                    except Exception as exc:
-                        logger.error("Failed loading working water-quality CSV; falling back to source: %s", exc)
-                        df = None
+                        effective_source_checksum = persisted_source_checksum
+                    working_name = str(persisted["working_file_name"])
+                    working_path = self.file_storage.ensure_working_file(working_name) or (
+                        self.settings.working_dir_path / working_name
+                    )
+                    if working_path.exists():
+                        try:
+                            extra_meta: List[str] = []
+                            if self.store is not None:
+                                for dyn in self.store.list_dynamic_columns("water_quality"):
+                                    if dyn.get("parameter_category") == "metadata" or dyn.get("data_type") in {"string", "date"}:
+                                        extra_meta.append(str(dyn["column_name"]))
+                            df, sheets, meta_cols, param_cols, checksum = self._wq_repo.load_working_csv_dataset(
+                                csv_path=working_path,
+                                xlsx_path=self.settings.water_quality_path,
+                                primary_sheet_name=self.settings.water_quality_sheet_name,
+                                lat_min=self.settings.karnataka_lat_min,
+                                lat_max=self.settings.karnataka_lat_max,
+                                lon_min=self.settings.karnataka_lon_min,
+                                lon_max=self.settings.karnataka_lon_max,
+                                extra_metadata_cols=extra_meta,
+                            )
+                            working_file_used = working_name
+                        except Exception as exc:
+                            logger.error("Failed loading working water-quality CSV; falling back to source: %s", exc)
+                            df = None
+                            effective_source_checksum = source_checksum
 
             if df is None:
                 df, sheets, meta_cols, param_cols, checksum = self._wq_repo.load_primary_dataset(
@@ -252,7 +276,7 @@ class CentralDataManager:
                     dataset_key="water_quality",
                     version=next_ver,
                     checksum_sha256=checksum,
-                    source_checksum_sha256=source_checksum,
+                    source_checksum_sha256=effective_source_checksum,
                     working_file_name=working_file_used,
                     row_count=report["row_count"],
                     column_count=report["column_count"],
@@ -283,20 +307,41 @@ class CentralDataManager:
             df = None
             checksum = source_checksum
 
+            persisted_source_checksum = str(persisted.get("source_checksum_sha256") or "") if persisted else ""
+            effective_pur_source_checksum = source_checksum
             if (
                 self._pur_snapshot is None
                 and persisted is not None
-                and persisted.get("source_checksum_sha256") == source_checksum
                 and persisted.get("working_file_name")
             ):
-                working_path = self.settings.working_dir_path / str(persisted["working_file_name"])
-                if working_path.exists():
-                    try:
-                        df, checksum = self._pur_repo.load_purification_dataset(working_path)
-                        working_file_used = str(persisted["working_file_name"])
-                    except Exception as exc:
-                        logger.error("Failed loading working purification CSV; falling back to source: %s", exc)
-                        df = None
+                baseline_mismatch = bool(persisted_source_checksum and persisted_source_checksum != source_checksum)
+                if baseline_mismatch and self.settings.allow_baseline_reset:
+                    logger.warning(
+                        "ALLOW_BASELINE_RESET=true: replacing persisted purification working copy '%s' with updated baseline CSV.",
+                        persisted["working_file_name"],
+                    )
+                else:
+                    if baseline_mismatch:
+                        logger.warning(
+                            "Baseline purification checksum mismatch detected (persisted=%s…, current=%s…). "
+                            "Preserving existing working copy '%s'. Set ALLOW_BASELINE_RESET=true explicitly to discard it.",
+                            persisted_source_checksum[:12],
+                            source_checksum[:12],
+                            persisted["working_file_name"],
+                        )
+                        effective_pur_source_checksum = persisted_source_checksum
+                    working_name = str(persisted["working_file_name"])
+                    working_path = self.file_storage.ensure_working_file(working_name) or (
+                        self.settings.working_dir_path / working_name
+                    )
+                    if working_path.exists():
+                        try:
+                            df, checksum = self._pur_repo.load_purification_dataset(working_path)
+                            working_file_used = working_name
+                        except Exception as exc:
+                            logger.error("Failed loading working purification CSV; falling back to source: %s", exc)
+                            df = None
+                            effective_pur_source_checksum = source_checksum
 
             if df is None:
                 df, checksum = self._pur_repo.load_purification_dataset(self.settings.purification_path)
@@ -361,7 +406,7 @@ class CentralDataManager:
                     dataset_key="purification_knowledge",
                     version=next_ver,
                     checksum_sha256=checksum,
-                    source_checksum_sha256=source_checksum,
+                    source_checksum_sha256=effective_pur_source_checksum,
                     working_file_name=working_file_used,
                     row_count=report["row_count"],
                     column_count=report["column_count"],

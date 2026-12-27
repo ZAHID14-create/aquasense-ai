@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.api.deps import get_data_manager, require_roles
+from app.config.settings import get_settings
 from app.schemas.chat import ChatMessageRequest, ChatMessageResponse, CreateConversationRequest
 from app.services.chatbot.conversation_service import ConversationService
 from app.services.chatbot.rag_service import RAGKnowledgeService
@@ -41,9 +42,19 @@ def _get_training(request: Request, manager: CentralDataManager) -> FineTuningSe
 # Protected by genuine JWT/cookie RBAC (replaces Phase 7 X-User-Role check)
 
 
+def require_chat_enabled() -> None:
+    if not get_settings().chat_routes_enabled:
+        raise HTTPException(status_code=404, detail="Chat endpoints are disabled in this environment.")
+
+
+def require_training_enabled() -> None:
+    if not get_settings().training_routes_enabled:
+        raise HTTPException(status_code=404, detail="Fine-tuning routes are disabled in this environment.")
+
+
 # --- Chat & Conversations ---
 
-@router.post("/conversations")
+@router.post("/conversations", dependencies=[Depends(require_chat_enabled)])
 def create_conversation(
     req: CreateConversationRequest,
     request: Request,
@@ -55,12 +66,12 @@ def create_conversation(
     )
 
 
-@router.get("/conversations")
+@router.get("/conversations", dependencies=[Depends(require_chat_enabled)])
 def list_conversations(request: Request) -> List[Dict[str, Any]]:
     return _get_conv(request).list_conversations()
 
 
-@router.get("/conversations/{conversation_id}")
+@router.get("/conversations/{conversation_id}", dependencies=[Depends(require_chat_enabled)])
 def get_conversation(conversation_id: str, request: Request) -> Dict[str, Any]:
     conv = _get_conv(request).get_conversation(conversation_id)
     if conv is None:
@@ -68,7 +79,7 @@ def get_conversation(conversation_id: str, request: Request) -> Dict[str, Any]:
     return conv
 
 
-@router.delete("/conversations/{conversation_id}")
+@router.delete("/conversations/{conversation_id}", dependencies=[Depends(require_chat_enabled)])
 def delete_conversation(conversation_id: str, request: Request) -> Dict[str, Any]:
     ok = _get_conv(request).delete_conversation(conversation_id)
     if not ok:
@@ -76,7 +87,7 @@ def delete_conversation(conversation_id: str, request: Request) -> Dict[str, Any
     return {"deleted": True, "conversation_id": conversation_id}
 
 
-@router.post("/message", response_model=ChatMessageResponse)
+@router.post("/message", response_model=ChatMessageResponse, dependencies=[Depends(require_chat_enabled)])
 def send_chat_message(
     req: ChatMessageRequest,
     request: Request,
@@ -154,7 +165,10 @@ def get_training_status(
     return _get_training(request, manager).get_status()
 
 
-@router.post("/training/prepare-dataset", dependencies=[Depends(require_roles("administrator", "authorized_editor"))])
+@router.post(
+    "/training/prepare-dataset",
+    dependencies=[Depends(require_training_enabled), Depends(require_roles("administrator", "authorized_editor"))],
+)
 def prepare_training_dataset(
     request: Request,
     manager: CentralDataManager = Depends(get_data_manager),
@@ -162,7 +176,10 @@ def prepare_training_dataset(
     return _get_training(request, manager).prepare_dataset()
 
 
-@router.post("/training/start", dependencies=[Depends(require_roles("administrator"))])
+@router.post(
+    "/training/start",
+    dependencies=[Depends(require_training_enabled), Depends(require_roles("administrator"))],
+)
 def start_fine_tuning(
     request: Request,
     manager: CentralDataManager = Depends(get_data_manager),

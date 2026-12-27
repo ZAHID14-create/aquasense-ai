@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import get_data_manager, get_sqlite_store, get_sync_coordinator, require_roles
+from app.config.settings import get_settings
+from app.middleware.rate_limit import rate_limit
 from app.repositories.sqlite_store import SQLiteStateStore
 from app.schemas.data_management import DataStatusResponse, DatasetVersionOut, ValidationReportOut
 from app.schemas.phase8 import (
@@ -196,7 +198,7 @@ async def add_wq_column(
     return {**res, "sync_event_id": sync_res["event"]["event_id"]}
 
 
-@mgmt_router.get("/water-quality/export")
+@mgmt_router.get("/water-quality/export", dependencies=[Depends(rate_limit("export_wq", max_requests=20, window_seconds=60))])
 def export_wq(
     format: str = Query(default="csv", pattern="^(csv|xlsx)$"),
     district: Optional[str] = Query(default=None),
@@ -390,7 +392,7 @@ async def update_column_metadata(
     return {"column": updated, "sync_event_id": sync_res["event"]["event_id"]}
 
 
-@mgmt_router.get("/purification/export")
+@mgmt_router.get("/purification/export", dependencies=[Depends(rate_limit("export_pur", max_requests=20, window_seconds=60))])
 def export_purification(
     format: str = Query(default="csv", pattern="^(csv|xlsx)$"),
     manager: CentralDataManager = Depends(get_data_manager),
@@ -512,10 +514,16 @@ async def preview_xlsx_import(
 ) -> Dict[str, Any]:
     if dataset_key not in {"water_quality", "purification_knowledge"}:
         raise HTTPException(status_code=404, detail=f"Unknown dataset '{dataset_key}'.")
+    max_bytes = get_settings().max_upload_bytes
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > int(max_bytes * 1.4):
+        raise HTTPException(status_code=413, detail="Uploaded workbook exceeds maximum allowed size.")
     ct = (request.headers.get("content-type") or "").lower()
     if ct.startswith("application/json"):
         body = await request.json()
         raw_b64 = body.get("content_base64") or ""
+        if len(raw_b64) > int(max_bytes * 1.4):
+            raise HTTPException(status_code=413, detail="Uploaded workbook exceeds maximum allowed size.")
         try:
             file_bytes = base64.b64decode(raw_b64)
         except Exception as exc:
@@ -523,8 +531,12 @@ async def preview_xlsx_import(
     else:
         file_bytes = await request.body()
 
+    if len(file_bytes) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"Uploaded workbook exceeds {max_bytes // (1024 * 1024)} MB limit.")
     if not file_bytes:
         raise HTTPException(status_code=422, detail="Empty workbook upload.")
+    if not file_bytes.startswith(b"PK\x03\x04"):
+        raise HTTPException(status_code=422, detail="Invalid XLSX file signature.")
     try:
         return DataEditingService(manager, store).preview_xlsx_import(dataset_key, file_bytes, user=user)
     except ValueError as exc:

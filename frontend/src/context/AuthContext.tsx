@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import axios from 'axios';
+import { API_BASE_URL, buildApiUrl } from '../config/apiBase';
 
 export type UserRole = 'public_user' | 'authorized_editor' | 'administrator';
 
@@ -43,7 +44,7 @@ export function getCsrfTokenFromCookie(): string {
 }
 
 export const authAxios = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE_URL,
   withCredentials: true,
   timeout: 30000,
 });
@@ -81,7 +82,7 @@ async function attemptSessionRefresh(): Promise<boolean> {
           user: AuthUser;
           access_token?: string;
           csrf_token?: string;
-        }>('/api/auth/refresh', undefined, { withCredentials: true });
+        }>(buildApiUrl('/auth/refresh'), undefined, { withCredentials: true });
         inMemoryAccessToken = data.access_token ?? null;
         inMemoryCsrfToken = data.csrf_token ?? null;
         onSessionUserChange?.(data.user ?? null);
