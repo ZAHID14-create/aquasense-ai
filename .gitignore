@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Environment variables
+.env
+backend/.env
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Runtime backups & generated artifacts
+datasets/backups/*.xlsx
+datasets/backups/*.csv
+reports/*.pdf
+reports/*.html
+
+# Local application databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Runtime working data
+datasets/working/
+
+# Local runtime files
+backend/app/data/*.db
+
+# TypeScript build artifacts
+*.tsbuildinfo
+
+# Local backup files
+start_aquasense_backup.txt
+
+# Unnecessary backend lockfile
+backend/package-lock.json
+
+# TypeScript build artifacts
+*.tsbuildinfo
+
+# Local backup files
+start_aquasense_backup.txt
+
+# Unnecessary backend lockfile
+backend/package-lock.json

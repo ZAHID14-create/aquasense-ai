@@ -1,0 +1,11 @@
+# Known Limitations — AquaSense AI (V2)
+
+1. **Incomplete Karnataka District Coverage**: The primary water-quality sheet (`CLE_combined_water_quality_by_d`) contains `2,342` observations across `29` districts; two Karnataka districts are not represented in the supplied dataset.
+2. **Missing Sampling Dates**: No sampling date column exists in the supplied primary sheet. Temporal trend analysis is unavailable, and Case-Based Reasoning represents spatial/station-level analogies rather than time-series history.
+3. **Backup Sheet Excluded**: The workbook's second sheet (`Backup_261113_163642`, `212,018` rows) is intentionally not combined with the primary sheet.
+4. **Preserved Dataset Anomalies**: Missing values are preserved as `NaN` (never imputed as `0`), and `0` values are not assumed to be below detection limit. Audited EC unit inconsistencies, negative Silica values, and extreme Sulphate (`8,598.0 mg/L`), Arsenic, and Uranium values are preserved and flagged.
+5. **Domestic Non-Drinking Standards**: The supplied purification CSV does not configure universal numeric limits for domestic non-drinking uses; assessments for this category return `Criteria not configured`.
+6. **Genetic Algorithm Quantitative Inputs**: The supplied purification CSV omits universal treatment dosages, contact times, costs, and percentage removal efficiencies. Without user-supplied validated cost/efficiency tables, the Genetic Algorithm returns `status: "unavailable"` rather than fabricating optimization outputs.
+7. **SHAP on Windows Application Control**: `shap` / `numba` native DLL loading is blocked by Windows Application Control on this host, so SHAP explainability reports `unavailable` with an explicit explanation while Gini/Gain feature importances remain operational.
+8. **LLM Fine-Tuning Blocked (`training_blocked`)**: While the leakage-free `qa-v1.0` Q&A dataset and fine-tuning pipeline are prepared, LoRA fine-tuning of `Qwen/Qwen2.5-0.5B-Instruct` is blocked on this host (`11.23 GB` system RAM, no CUDA GPU, and `torch`/`transformers`/`peft` absent). The AI Purification Assistant operates via the verified TF-IDF dense RAG pipeline with strict citations.
+9. **Local Execution Only**: The application is verified for local Windows 11 execution (`127.0.0.1:5173` / `127.0.0.1:8000`). No cloud deployment has been performed.

@@ -1,0 +1,103 @@
+{
+  "algorithm": "K-Means",
+  "version": "kmeans-v1.0.0",
+  "training_dataset_version": 5,
+  "dataset_checksum_sha256": "72b989f8a666b26236947d5e8d82326653f73d4cd53e131c4b329f36bb936b2b",
+  "water_type_filter": "Groundwater",
+  "complete_case_rows": 1580,
+  "features_used": [
+    "Potential of Hydrogen (pH)",
+    "Electric Conductivity (I 1/4 S/cm)",
+    "Calcium (mg/L)",
+    "Magnesium (mg/L)",
+    "Sodium (mg/L)",
+    "Sulphate (mg/L)",
+    "Bicarbonate (mg/L)",
+    "Total Hardness (mgCaCO3/L)",
+    "Total Alkalinity (mg/L as CaCO3)",
+    "Chloride (mg/L)"
+  ],
+  "k_evaluation": [
+    {
+      "k": 2,
+      "silhouette_score": 0.963,
+      "davies_bouldin_index": 0.0255
+    },
+    {
+      "k": 3,
+      "silhouette_score": 0.5123,
+      "davies_bouldin_index": 0.7289
+    },
+    {
+      "k": 4,
+      "silhouette_score": 0.3115,
+      "davies_bouldin_index": 0.8325
+    },
+    {
+      "k": 5,
+      "silhouette_score": 0.2834,
+      "davies_bouldin_index": 1.0203
+    },
+    {
+      "k": 6,
+      "silhouette_score": 0.2517,
+      "davies_bouldin_index": 1.1832
+    }
+  ],
+  "selected_k": 3,
+  "pca_explained_variance_ratio": [
+    0.622,
+    0.2029
+  ],
+  "cluster_profiles": [
+    {
+      "cluster_id": 0,
+      "size": 1372,
+      "median_values": {
+        "Potential of Hydrogen (pH)": 8.143,
+        "Electric Conductivity (I 1/4 S/cm)": 887.764,
+        "Calcium (mg/L)": 36.0,
+        "Magnesium (mg/L)": 27.189,
+        "Sodium (mg/L)": 69.879,
+        "Sulphate (mg/L)": 42.0,
+        "Bicarbonate (mg/L)": 180.296,
+        "Total Hardness (mgCaCO3/L)": 208.167,
+        "Total Alkalinity (mg/L as CaCO3)": 154.875,
+        "Chloride (mg/L)": 106.686
+      }
+    },
+    {
+      "cluster_id": 1,
+      "size": 1,
+      "median_values": {
+        "Potential of Hydrogen (pH)": 8.235,
+        "Electric Conductivity (I 1/4 S/cm)": 1421.5,
+        "Calcium (mg/L)": 78.0,
+        "Magnesium (mg/L)": 40.415,
+        "Sodium (mg/L)": 131.5,
+        "Sulphate (mg/L)": 8598.0,
+        "Bicarbonate (mg/L)": 195.0,
+        "Total Hardness (mgCaCO3/L)": 411.667,
+        "Total Alkalinity (mg/L as CaCO3)": 220.0,
+        "Chloride (mg/L)": 203.0
+      }
+    },
+    {
+      "cluster_id": 2,
+      "size": 207,
+      "median_values": {
+        "Potential of Hydrogen (pH)": 8.195,
+        "Electric Conductivity (I 1/4 S/cm)": 2415.667,
+        "Calcium (mg/L)": 83.333,
+        "Magnesium (mg/L)": 75.495,
+        "Sodium (mg/L)": 293.1,
+        "Sulphate (mg/L)": 235.3,
+        "Bicarbonate (mg/L)": 307.333,
+        "Total Hardness (mgCaCO3/L)": 541.667,
+        "Total Alkalinity (mg/L as CaCO3)": 260.0,
+        "Chloride (mg/L)": 418.183
+      }
+    }
+  ],
+  "saved_at": "2026-12-26T16:07:50.436732+00:00"
+}
