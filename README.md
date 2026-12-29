@@ -1,5 +1,9 @@
 # AquaSense AI — Karnataka Water Quality Analysis & Intelligent Purification Recommendation System
 
+**GitHub Repository:** https://github.com/ZAHID14-create/aquasense-ai
+
+**Live Demo:** https://aquasense-ai.pages.dev/
+
 AquaSense AI is an academic and engineering full-stack platform for exploring Karnataka water-quality monitoring data, performing four-category water-use screening assessments, running hydrochemical and statistical analytics, invoking integrated AI/ML and reasoning modules, generating rule-based purification recommendations, discovering nearby same-district alternative water sources, and managing datasets with role-based access control.
 
 > **Important Notice:** All automated assessments in this system are screening outputs against configured reference thresholds and project data. They do **not** constitute laboratory certification, regulatory approval, or a guarantee that water is safe to drink.
